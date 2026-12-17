@@ -19,22 +19,22 @@
 
 | 화면 | 상품 수 | 쿼리 수 | 쿼리 ÷ 상품 | 시간(ms, 참고) |
 |---|---|---|---|---|
-| 케이크 `/products/?category=cake` | | | | |
-| 식빵·하드빵 `/products/?category=bread` | | | | |
-| 전체 `/products/` | | | | |
+| 케이크 `/products/?category=cake` | 20 | 103 | 약 5 (5.15) | 92.7 |
+| 식빵·하드빵 `/products/?category=bread` | 120 | 603 | 약 5 (5.03) | 509.2 |
+| 전체 `/products/` | 600 | 3,002 | 약 5 (5.00) | 2,574.0 |
 
-- 쿼리 수는 무엇에 비례하나:
+- 쿼리 수는 무엇에 비례하나: 목록에 보이는 상품 수에 비례한다 — 상품 1개마다 쿼리가 약 5번 더 나간다(목록 3개 모두 쿼리 ÷ 상품 ≈ 5, 측정: `harness/measure.py 1 --label repro` → `harness/results/1/measure-repro.json`).
 
 ### 원인 분석 추천안 — 2단계(원인 · 범위)에 분석이 끝나면 Claude가 채운다(내가 쓰기 확인 창에서 읽고 판단한다)
 
 「함께 영향받는 화면」 = 바꿀 코드를 함께 쓰는 다른 화면이다(예: 공용 함수나 공용 템플릿을 바꾸면 그것을 쓰는 다른 화면).
 
-- 원인:
-- 추천 방법과 이유:
-- 수정 파일(이 파일만 수정 스킬이 고친다 — 경로만):
-- 건드리지 않을 파일:
-- 함께 영향받는 화면:
-- 영향 요약(한 문장 — 기능마다의 근거는 아래 「영향 범위」 표):
+- 원인: 목록 템플릿이 상품 한 줄마다 종류(`product_list.html:20`) · 재료(`:23` → `models.py:54`) · 재고(`:24` → `models.py:62`) · 별점 2번(`:27` → `models.py:68`)을 따로 조회한다. 상품당 쿼리 5번이다. 케이크 3 + 20 × 5 = 103, 식빵·하드빵 3 + 120 × 5 = 603, 전체 2 + 600 × 5 = 3,002로 측정값과 같다.
+- 추천 방법과 이유: 방법 A — 목록 쿼리에서 종류(select_related) · 재료(이름순 Prefetch) · 재고 합계와 리뷰 합계 · 개수(상품별 서브쿼리 주석)를 한 번에 가져오고, 모델 속성이 그 값이 있으면 먼저 쓰고 없으면 지금처럼 조회한다. 방법 B(뷰에서 따로 계산해 템플릿이 새 값을 읽기)와 바꾸는 파일 수는 같지만, A는 R3~R5 계산 규칙이 모델 한 곳에 남아 목록과 상세의 값이 갈라지지 않는다. 요청마다 새로 집계하므로 제약 1 · 2(R7)를 지킨다. 재고와 리뷰를 한 JOIN으로 함께 집계하면 합계가 부풀려지므로 서브쿼리로 따로 집계한다.
+- 수정 파일(이 파일만 수정 스킬이 고친다 — 경로만): catalog/views.py · catalog/models.py
+- 건드리지 않을 파일: templates/catalog/product_list.html(값 이름이 그대로다. 회원가 칸은 요청 2) · catalog/views.py의 category_nav() · home() · catalog/shop_views.py · catalog/templatetags/ · reservations/ · catalog/seeding.py · bakery/diagnostics.py · catalog/tests/의 제공 도구 · harness/의 .py
+- 함께 영향받는 화면: 상품 상세 — `Product.rating_summary`를 `templates/catalog/product_detail.html:21`(리뷰 머리의 별점)도 쓴다.
+- 영향 요약(한 문장 — 기능마다의 근거는 아래 「영향 범위」 표): 파일 2개를 바꾸면 상품 목록의 나열 · 종류 · 재료 · 재고 · 별점 칸과 상품 상세의 별점이 영향을 받는다.
 - 자세한 분석: `notes/analysis-1.md`
 
 ## 지킬 기능 (회귀 테스트: 고치기 전후 모두 통과)
@@ -43,19 +43,19 @@
 
 | 번호 | 지킬 기능 (사람이 읽는 이름) | 테스트 데이터 | 규칙으로 계산한 화면 값 (식) |
 |---|---|---|---|
-| R1 | 판매 중인 상품만 목록에 보인다 | | |
-| R2 | 종류 순서대로, 같은 종류 안에서는 상품명 가나다순으로 나열한다 | | |
-| R3 | 주요 재료는 가나다순 3개까지 보이고, 더 있으면 「외 N개」로 줄인다 | | |
-| R4 | 재고는 영업 중인 매장만 더하고, 0이면 「품절」로 보인다 | | |
-| R5 | 별점은 숨김 리뷰를 뺀 평균과 리뷰 수로 보이고, 없으면 「리뷰 없음」이다 | | |
-| R6 | 상품명을 누르면 그 상품의 상세 화면으로 간다 | | |
-| R7 | 재고 · 리뷰를 바꾸면 다음 요청에 바로 보인다 | | |
+| R1 | 판매 중인 상품만 목록에 보인다 | 판매 중 5개 + 판매 중지 1개 | 5줄, 판매 중지 상품 없음 (6 − 1 = 5) |
+| R2 | 종류 순서대로, 같은 종류 안에서는 상품명 가나다순으로 나열한다 | 케이크(순서 1) 「호두 롤」 · 「녹차 롤」, 식빵(순서 2) 「우유 식빵」을 다른 순서로 등록 | 녹차 롤, 호두 롤, 우유 식빵 (종류 순서 → 상품명 가나다순) |
+| R3 | 주요 재료는 가나다순 3개까지 보이고, 더 있으면 「외 N개」로 줄인다 | 재료 3개(버터, 밀가루, 달걀) · 4개(+ 설탕) · 5개(호두, 버터, 밀가루, 설탕, 달걀 — 넣은 순서가 이름순과 다름) | 「달걀, 밀가루, 버터」 · 「달걀, 밀가루, 버터 외 1개」(4 − 3) · 「달걀, 밀가루, 버터 외 2개」(5 − 3) |
+| R4 | 재고는 영업 중인 매장만 더하고, 0이면 「품절」로 보인다 | 영업 3 · 4 + 휴업 10(리뷰 3개 함께) · 휴업에만 5 · 영업 0 · 영업 1 | 「7개」(3 + 4) · 「품절」 · 「품절」 · 「1개」 |
+| R5 | 별점은 숨김 리뷰를 뺀 평균과 리뷰 수로 보이고, 없으면 「리뷰 없음」이다 | 보이는 리뷰 4 · 4 · 5 · 4 + 숨김 1(재고 2행 함께) · 리뷰 0개 · 숨김만 1개 · 5점 1개. 같은 상품의 상세 화면도 본다 | 「4.3 (4)」(17 ÷ 4 = 4.25 → 반올림 4.3) · 「리뷰 없음」 · 「리뷰 없음」 · 「5.0 (1)」. 상세도 「4.3 (4)」 · 「리뷰 없음」 |
+| R6 | 상품명을 누르면 그 상품의 상세 화면으로 간다 | slug `cake-001`인 상품 | 링크 `/products/cake-001/`, 그 주소가 열린다 |
+| R7 | 재고 · 리뷰를 바꾸면 다음 요청에 바로 보인다 | 영업 재고 3 · 4에서 3을 8로 바꿈 · 리뷰 없는 상품에 5점 리뷰 추가 | 「7개」 → 「12개」(8 + 4) · 「리뷰 없음」 → 「5.0 (1)」 |
 
 ## 재현 테스트 (1단계의 문제를 재현: 고치기 전에는 실패가 정상, 고친 뒤 통과)
 
 | 번호 | 문제 (한 줄) | 테스트 데이터 | 통과 조건 |
 |---|---|---|---|
-| G1 | 목록을 여는 쿼리 수가 상품 수와 무관하다 | | 상품 5개일 때와 25개일 때 `/products/`를 한 번 열 때의 쿼리 수가 같고(증가 0) 8개 이하 |
+| G1 | 목록을 여는 쿼리 수가 상품 수와 무관하다 | `make_products`로 상품 5개(재료 4 · 재고 3행 · 리뷰 3개씩), 이어서 20개를 더해 25개 | 상품 5개일 때와 25개일 때 `/products/`를 한 번 열 때의 쿼리 수가 같고(증가 0) 8개 이하 |
 
 ## 영향 범위 — 바꿀 코드가 영향을 주는 기능과 그 기능을 지키는 테스트
 
@@ -67,7 +67,14 @@
 
 | 바꿀 코드 (파일:함수) | 영향을 받는 기능 (어느 화면의 무엇) | 근거 (쓰는 곳 파일:줄) | 실행하는 테스트 |
 |---|---|---|---|
-| | | | |
+| catalog/views.py:product_list | 상품 목록에 판매 중인 상품만 보이는 부분 (R1) | catalog/views.py:29 · templates/catalog/product_list.html:17 |  R1 — test_r1_only_active_products_are_listed |
+| catalog/views.py:product_list | 상품 목록의 나열 순서 — 종류 순서, 같은 종류는 이름순 (R2) | catalog/views.py:29 · templates/catalog/product_list.html:17 |  R2 — test_r2_ordered_by_category_then_name |
+| catalog/views.py:product_list | 상품 목록의 상품명 링크로 상세 화면에 가는 부분 (R6) | templates/catalog/product_list.html:19 |  R6 — test_r6_name_links_to_detail_page |
+| catalog/views.py:product_list | 재고 · 리뷰를 바꾸면 목록에 다음 요청에 바로 보이는 부분 (R7) | catalog/views.py:27-40 |  R7 — test_r7_stock_change_shows_on_next_request · test_r7_new_review_shows_on_next_request |
+| catalog/models.py:Product.ingredient_names | 상품 목록에서 주요 재료를 보여 주는 부분 (R3) | templates/catalog/product_list.html:23 |  R3 — test_r3_three_ingredients_are_all_shown · test_r3_four_ingredients_show_three_and_one_more · test_r3_ingredients_are_sorted_by_name |
+| catalog/models.py:Product.stock_total | 상품 목록에서 재고 · 「품절」을 보여 주는 부분 (R4) | templates/catalog/product_list.html:24-25 |  R4 — test_r4_stock_sums_open_stores_only · test_r4_sold_out_when_no_open_store_stock |
+| catalog/models.py:Product.rating_summary | 상품 목록에서 별점과 리뷰 수를 보여 주는 부분 (R5) | templates/catalog/product_list.html:27 |  R5 — test_r5_rating_excludes_hidden_and_rounds_half_up · test_r5_no_visible_review_shows_none |
+| catalog/models.py:Product.rating_summary | 상품 상세에서 리뷰 머리에 별점을 보여 주는 부분 (R5) | templates/catalog/product_detail.html:21 |  R5 — test_r5_detail_page_shows_same_rating |
 
 ## 비교표 — 규칙으로 계산한 값과 지금 코드가 낸 값 (3단계에 테스트를 돌린 뒤 Claude가 채운다)
 
@@ -75,14 +82,14 @@
 
 | 번호 | 규칙으로 계산한 값 | 지금 코드가 낸 값 | 같나 | 뜻 |
 |---|---|---|---|---|
-| R1 | | | | |
-| R2 | | | | |
-| R3 | | | | |
-| R4 | | | | |
-| R5 | | | | |
-| R6 | | | | |
-| R7 | | | | |
-| G1 | | | | |
+| R1 | 5줄, 판매 중지 상품 없음 | 5줄, 판매 중지 상품 없음 | 같음 | 지금 코드가 규칙을 지킨다 |
+| R2 | 녹차 롤, 호두 롤, 우유 식빵 | 녹차 롤, 호두 롤, 우유 식빵 | 같음 | 지금 코드가 규칙을 지킨다 |
+| R3 | 「달걀, 밀가루, 버터」 · 「… 외 1개」 · 「… 외 2개」 | 「달걀, 밀가루, 버터」 · 「… 외 1개」 · 「… 외 2개」 | 같음 | 지금 코드가 규칙을 지킨다 |
+| R4 | 「7개」 · 「품절」 · 「품절」 · 「1개」 | 「7개」 · 「품절」 · 「품절」 · 「1개」 | 같음 | 지금 코드가 규칙을 지킨다 |
+| R5 | 「4.3 (4)」 · 「리뷰 없음」 · 「5.0 (1)」, 상세 「4.3 (4)」 | 「4.3 (4)」 · 「리뷰 없음」 · 「5.0 (1)」, 상세 「4.3 (4)」 | 같음 | 지금 코드가 규칙을 지킨다 |
+| R6 | `/products/cake-001/` | `/products/cake-001/` | 같음 | 지금 코드가 규칙을 지킨다 |
+| R7 | 「7개」 → 「12개」 · 「리뷰 없음」 → 「5.0 (1)」 | 「7개」 → 「12개」 · 「리뷰 없음」 → 「5.0 (1)」 | 같음 | 지금 코드가 규칙을 지킨다 |
+| G1 | 상품 5개와 25개의 쿼리 수가 같고 8개 이하 | 상품 5개 → 쿼리 27개, 상품 25개 → 쿼리 127개(100개 증가) | 다름 | 4단계 수정에서 고칠 이번 문제다 |
 
 ## 테스트 작성 규칙
 
